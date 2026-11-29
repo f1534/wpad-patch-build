@@ -35,8 +35,8 @@ jobs:
         run: |
           cd owrt
           cp "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" package/network/services/hostapd/patches/
-          echo "=== verify no EPP refs ==="
-          grep -c "ap_sta_is_epp" package/network/services/hostapd/patches/928-ft-defer-PTK.patch || echo "0 (good)"
+          echo "=== EPP refs should be 0 ==="
+          grep -c "ap_sta_is_epp" package/network/services/hostapd/patches/928-ft-defer-PTK.patch || echo 0
 
       - name: Update feeds
         run: |
@@ -52,24 +52,14 @@ jobs:
             'CONFIG_TARGET_ramips_mt7621=y' \
             'CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-cr6606=y' > .config
           make defconfig
-          # 强制使用 wpad-mbedtls, 禁用 basic 变体
-          ./scripts/config -e PACKAGE_wpad-mbedtls -d PACKAGE_wpad-basic-mbedtls -d PACKAGE_wpad-basic -d PACKAGE_wpad
-          make defconfig
-          echo "=== 确认 basic 变体已禁用 ==="
+          echo "=== default wpad ==="
           grep -iE "PACKAGE_wpad" .config || echo none
-          # 双保险: 注释掉 hostapd Makefile 里 basic/mbedtls 以外的变体
-          echo "=== 实际编译的变体 ==="
-          grep -A2 "BUILD_VARIANT" package/network/services/hostapd/Makefile | head -20
-
-      - name: Patch hostapd Makefile to skip basic variant
-        run: |
-          cd owrt
-          MF=package/network/services/hostapd/Makefile
-          cp "$MF" "$MF.orig"
-          # 只保留 wpad-mbedtls 变体的编译
-          sed -i 's/^PKG_BUILD_VARIANT.*//' "$MF" || true
-          echo "=== 当前 Makefile 里的变体定义 ==="
-          grep -nE "define Package/wpad|BUILD_VARIANT" "$MF" | head -20
+          sed -i 's/^CONFIG_PACKAGE_wpad-basic-mbedtls=y$/CONFIG_PACKAGE_wpad-basic-mbedtls=n/' .config
+          sed -i 's/^# CONFIG_PACKAGE_wpad-mbedtls is not set$/CONFIG_PACKAGE_wpad-mbedtls=m/' .config
+          grep -q '^CONFIG_PACKAGE_wpad-mbedtls=' .config || echo 'CONFIG_PACKAGE_wpad-mbedtls=m' >> .config
+          make defconfig
+          echo "=== FINAL wpad ==="
+          grep -iE "PACKAGE_wpad" .config || echo none
 
       - name: Download sources
         run: |
@@ -82,11 +72,10 @@ jobs:
           make toolchain/install -j$(nproc) 2>&1 | tail -25
           ls staging_dir/toolchain-*/lib/libgcc_s.so* 2>/dev/null || echo "libgcc MISSING"
 
-      - name: Build only wpad-mbedtls variant
+      - name: Build wpad-mbedtls
         run: |
           cd owrt
-          make package/network/services/hostapd/compile V=s \
-            BUILD_VARIANT=wpad-mbedtls -j$(nproc) 2>&1 | tee /tmp/build.log | tail -80
+          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tee /tmp/build.log | tail -100
 
       - name: Locate packages
         if: always()
@@ -102,7 +91,8 @@ jobs:
         run: |
           cd owrt
           mkdir -p "$GITHUB_WORKSPACE/output"
-          find bin -type f -name "wpad*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          find bin -type f -name "wpad-mbedtls*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          find bin -type f -name "wpad-mesh-mbedtls*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
           ls -la "$GITHUB_WORKSPACE/output/" || true
 
       - name: Upload output
