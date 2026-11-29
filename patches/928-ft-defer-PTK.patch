@@ -39,8 +39,7 @@
  		return;
 --- a/src/ap/wpa_auth_glue.c
 +++ b/src/ap/wpa_auth_glue.c
-@@ -1426,9 +1426,13 @@ static int hostapd_wpa_auth_add_sta_ft(v
- 		 * previous association. */
+@@ -1426,7 +1426,12 @@ static int hostapd_wpa_auth_add_sta_ft(v
  		wpa_printf(MSG_DEBUG,
  			   "FT: Remove and re-add driver STA entry after successful FT authentication");
 -		return ap_sta_re_add(hapd, sta);
@@ -54,4 +53,3 @@
 +
  	return 0;
  }
- 
