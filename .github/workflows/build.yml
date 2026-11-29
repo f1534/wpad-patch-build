@@ -28,15 +28,12 @@ jobs:
       - name: Clone OpenWrt source
         run: |
           git clone --depth 1 --branch v25.12.6 https://github.com/openwrt/openwrt.git owrt
-          cd owrt
-          ls package/network/services/hostapd/patches/ | tail -3
 
       - name: Apply simplified FT PTK patch
         run: |
           cd owrt
           cp "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" package/network/services/hostapd/patches/
-          echo "=== EPP refs should be 0 ==="
-          grep -c "ap_sta_is_epp" package/network/services/hostapd/patches/928-ft-defer-PTK.patch || echo 0
+          echo "EPP refs: $(grep -c ap_sta_is_epp package/network/services/hostapd/patches/928-ft-defer-PTK.patch || echo 0)"
 
       - name: Update feeds
         run: |
@@ -52,14 +49,33 @@ jobs:
             'CONFIG_TARGET_ramips_mt7621=y' \
             'CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-cr6606=y' > .config
           make defconfig
-          echo "=== default wpad ==="
-          grep -iE "PACKAGE_wpad" .config || echo none
-          sed -i 's/^CONFIG_PACKAGE_wpad-basic-mbedtls=y$/CONFIG_PACKAGE_wpad-basic-mbedtls=n/' .config
-          sed -i 's/^# CONFIG_PACKAGE_wpad-mbedtls is not set$/CONFIG_PACKAGE_wpad-mbedtls=m/' .config
-          grep -q '^CONFIG_PACKAGE_wpad-mbedtls=' .config || echo 'CONFIG_PACKAGE_wpad-mbedtls=m' >> .config
-          make defconfig
-          echo "=== FINAL wpad ==="
-          grep -iE "PACKAGE_wpad" .config || echo none
+          echo "=== AFTER DEFAULT ==="
+          grep -iE "PACKAGE_wpad" .config || echo "no wpad lines"
+          
+          # Buildroot 的 wpad 变体由 DEFAULT 包控制
+          # 先看 hostapd 包有哪些变体
+          echo "=== hostapd variants in Makefile ==="
+          grep -oE "wpad[a-z-]*" package/network/services/hostapd/Makefile | sort -u | head -20
+          
+          # 直接设置
+          (echo 'CONFIG_PACKAGE_wpad-mbedtls=m'
+           echo 'CONFIG_PACKAGE_wpad-basic-mbedtls=n'
+           echo '# CONFIG_PACKAGE_wpad is not set'
+           echo '# CONFIG_PACKAGE_wpad-basic is not set') >> .config
+          
+          # 关键: 用 yes "" 自动接受默认值，不让 defconfig 覆盖
+          yes "" | make oldconfig 2>&1 | tail -5
+          
+          echo "=== FINAL ==="
+          grep -iE "PACKAGE_wpad" .config || echo "STILL NO WPAD"
+
+      - name: Verify wpad will be built
+        run: |
+          cd owrt
+          echo "=== check diffconfig ==="
+          grep -c "wpad" .config
+          echo "=== 强制验证: make 会构建哪些包 ==="
+          make -n package/network/services/hostapd/compile 2>&1 | grep -c "wpad" || echo "0 wpad refs in make -n"
 
       - name: Download sources
         run: |
@@ -69,21 +85,30 @@ jobs:
       - name: Build toolchain
         run: |
           cd owrt
-          make toolchain/install -j$(nproc) 2>&1 | tail -25
-          ls staging_dir/toolchain-*/lib/libgcc_s.so* 2>/dev/null || echo "libgcc MISSING"
+          make toolchain/install -j$(nproc) 2>&1 | tail -20
 
-      - name: Build wpad-mbedtls
+      - name: Build hostapd package
         run: |
           cd owrt
           make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tee /tmp/build.log | tail -100
+          echo "=== EXIT CODE: $? ==="
+          echo "=== 产物搜索 ==="
+          find bin -name "wpad*" -o -name "hostapd*" 2>/dev/null | head -20
+
+      - name: Full image build fallback
+        if: always()
+        run: |
+          cd owrt
+          echo "=== 如果包编译没产物，尝试完整镜像构建 ==="
+          ls bin/targets/ramips/mt7621/packages/*.apk 2>/dev/null | head -5 || echo "no target packages yet"
 
       - name: Locate packages
         if: always()
         run: |
           cd owrt
-          echo "=== all apk ==="
-          find bin -type f -name "*.apk" 2>/dev/null | head -40
-          echo "=== wpad ==="
+          echo "=== ALL APK FILES ==="
+          find bin -type f -name "*.apk" 2>/dev/null | sort | head -50
+          echo "=== WPAD SPECIFIC ==="
           find bin -type f -name "wpad*" 2>/dev/null | head -20
 
       - name: Collect
@@ -91,8 +116,7 @@ jobs:
         run: |
           cd owrt
           mkdir -p "$GITHUB_WORKSPACE/output"
-          find bin -type f -name "wpad-mbedtls*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
-          find bin -type f -name "wpad-mesh-mbedtls*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          find bin -type f -name "wpad*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
           ls -la "$GITHUB_WORKSPACE/output/" || true
 
       - name: Upload output
