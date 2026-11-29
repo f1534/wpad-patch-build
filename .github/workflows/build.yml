@@ -23,39 +23,62 @@ jobs:
 
       - name: Download OpenWrt SDK
         run: |
-          wget -q https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-          tar --zstd -xf openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          set -x
+          SDK=openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          URL=https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/$SDK
+          echo "Downloading $URL"
+          for i in 1 2 3 4 5; do
+            echo "attempt $i"
+            if curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$SDK" "$URL"; then
+              break
+            fi
+            sleep 10
+          done
+          ls -lh "$SDK"
+          echo "downloaded bytes: $(stat -c%s "$SDK")"
+          zstd -t "$SDK" || { echo "archive corrupt"; exit 1; }
+          tar --zstd -xf "$SDK"
           mv openwrt-sdk-* sdk
-          ls sdk
+          ls sdk | head -20
 
-      - name: Apply FT PTK defer patch
+      - name: Add patch and prepare
         run: |
           cd sdk
-          # 找到hostapd包源码
-          make package/network/services/hostapd/{clean,prepare} V=s QUILT=1 2>&1 | tail -20
-          cd build_dir/target-*/hostapd-*
-          cp ../../../patches/928-ft-defer-PTK.patch . 2>/dev/null || true
-          ls
+          mkdir -p package/network/services/hostapd/patches
+          cp ../patches/928-ft-defer-PTK.patch package/network/services/hostapd/patches/
+          ls package/network/services/hostapd/patches/ | tail -5
 
-      - name: Build wpad-mbedtls
+      - name: Configure
         run: |
           cd sdk
           echo "CONFIG_PACKAGE_wpad-mbedtls=m" >> .config
           echo "CONFIG_PACKAGE_wpad-basic-mbedtls=n" >> .config
           make defconfig
-          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -50
+
+      - name: Build wpad-mbedtls
+        run: |
+          cd sdk
+          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -80
 
       - name: Collect artifacts
         run: |
           cd sdk
           mkdir -p ../output
-          find bin/ -name "wpad*.apk" -exec cp {} ../output/ \;
-          find bin/ -name "*.ipk" -exec cp {} ../output/ \;
-          ls -la ../output/
+          find bin/ -name "wpad-mbedtls*.apk" -exec cp -v {} ../output/ \;
+          find bin/ -name "wpad-mbedtls*.ipk" -exec cp -v {} ../output/ \;
+          ls -la ../output/ || echo "no output"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wpad-mbedtls-patched
           path: output/
+          if-no-files-found: warn
           retention-days: 30
+
+      - name: Show download error details
+        if: failure()
+        run: |
+          echo "=== Network test ==="
+          curl -sI https://downloads.openwrt.org/ | head -5 || true
+          df -h
