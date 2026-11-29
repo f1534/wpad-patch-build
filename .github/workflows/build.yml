@@ -1,4 +1,4 @@
-name: Build patched wpad-mbedtls for MT7621
+name: Build patched wpad-mbedtls (Buildroot full build)
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 300
 
     steps:
       - name: Checkout
@@ -19,82 +19,63 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
             gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
-            python3-distutils rsync unzip zlib1g-dev file wget zstd
+            python3-distutils rsync unzip zlib1g-dev file wget zstd subversion
 
-      - name: Download and extract OpenWrt SDK
+      - name: Clone OpenWrt source
         run: |
           set -e
-          SDK=openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-          URL=https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/$SDK
-          curl -fL --retry 5 --connect-timeout 60 --max-time 900 -o "$SDK" "$URL"
-          zstd -t "$SDK"
-          tar --zstd -xf "$SDK"
-          EXTRACTED=$(ls -d openwrt-sdk-*/ | head -1)
-          rm -rf sdk
-          mv "$EXTRACTED" sdk
-          echo "SDK ready at $(pwd)/sdk"
-
-      - name: Fetch hostapd package source
-        run: |
-          set -e
-          SDK_DIR="$GITHUB_WORKSPACE/sdk"
-          echo "SDK_DIR=$SDK_DIR"
-          mkdir -p /tmp/hp
-          cd /tmp/hp
-          echo "==> Downloading OpenWrt source tarball (tag v25.12.6)"
-          curl -fL --retry 3 --connect-timeout 60 --max-time 600 \
-            -o owrt.tar.gz \
-            https://github.com/openwrt/openwrt/archive/refs/tags/v25.12.6.tar.gz
-          ls -lh owrt.tar.gz
-          echo "==> Extract only hostapd path"
-          tar -xzf owrt.tar.gz --wildcards '*/package/network/services/hostapd/*' 2>/dev/null || \
-            tar -xzf owrt.tar.gz
-          SRC=$(find . -maxdepth 4 -type d -name hostapd | head -1)
-          echo "found hostapd at: $SRC"
-          if [ -z "$SRC" ]; then echo "hostapd dir not found"; ls; exit 1; fi
-          echo "==> copy to SDK"
-          mkdir -p "$SDK_DIR/package/network/services"
-          rm -rf "$SDK_DIR/package/network/services/hostapd"
-          cp -r "$SRC" "$SDK_DIR/package/network/services/hostapd"
-          echo "==> verify"
-          ls "$SDK_DIR/package/network/services/hostapd" | head -20
-          echo "==> patches dir"
-          ls "$SDK_DIR/package/network/services/hostapd/patches" | head -5
+          git clone --depth 1 --branch v25.12.6 https://github.com/openwrt/openwrt.git owrt
+          cd owrt
+          ls package/network/services/ | head -10
+          echo "=== hostapd patches dir ==="
+          ls package/network/services/hostapd/patches/ | tail -5
 
       - name: Apply FT PTK defer patch
         run: |
           set -e
-          PKGDIR="$GITHUB_WORKSPACE/sdk/package/network/services/hostapd"
-          cp "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" "$PKGDIR/patches/"
-          echo "=== last patches ==="
-          ls "$PKGDIR/patches/" | tail -6
+          cd owrt
+          cp "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" \
+             package/network/services/hostapd/patches/
+          echo "=== patch applied ==="
+          ls package/network/services/hostapd/patches/ | tail -6
 
-      - name: Configure
+      - name: Update feeds and configure
         run: |
           set -e
-          cd "$GITHUB_WORKSPACE/sdk"
+          cd owrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # 目标平台 mt7621
+          make defconfig
+          echo "CONFIG_TARGET_ramips=y" >> .config
+          echo "CONFIG_TARGET_ramips_mt7621=y" >> .config
+          echo "CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-cr6606=y" >> .config
           echo "CONFIG_PACKAGE_wpad-mbedtls=m" >> .config
           echo "CONFIG_PACKAGE_wpad-basic-mbedtls=n" >> .config
           make defconfig
-          echo "=== wpad lines in .config ==="
-          grep -i "wpad" .config || echo "none"
+          echo "=== wpad config ==="
+          grep -iE "wpad|TARGET_ramips" .config | head -10
 
-      - name: Build wpad-mbedtls
+      - name: Download sources
         run: |
-          cd "$GITHUB_WORKSPACE/sdk"
+          cd owrt
+          make download -j8 V=s 2>&1 | tail -20
+
+      - name: Build hostapd package only
+        run: |
+          cd owrt
           make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -150
 
       - name: Collect artifacts
         run: |
-          cd "$GITHUB_WORKSPACE/sdk"
+          set -e
+          cd owrt
           mkdir -p "$GITHUB_WORKSPACE/output"
-          echo "=== bin tree ==="
-          find bin -maxdepth 4 -type d 2>/dev/null | head -30
-          echo "=== wpad files ==="
-          find bin -type f -name "wpad*" 2>/dev/null | head -20
-          find bin -type f -name "wpad*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          echo "=== searching wpad packages ==="
+          find bin/ -type f -name "wpad*" -exec ls -lh {} \; 2>/dev/null || true
+          find bin/ -type f -name "wpad*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
           echo "=== output ==="
-          ls -la "$GITHUB_WORKSPACE/output/"
+          ls -la "$GITHUB_WORKSPACE/output/" || echo EMPTY
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
