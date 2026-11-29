@@ -26,31 +26,38 @@ jobs:
           set -e
           SDK=openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
           URL=https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/$SDK
-          echo "==> Downloading $SDK"
           curl -fL --retry 5 --retry-delay 5 --connect-timeout 60 --max-time 900 -o "$SDK" "$URL"
-          echo "==> Size: $(stat -c%s "$SDK") bytes"
           ls -lh "$SDK"
-          echo "==> Verify archive"
           zstd -t "$SDK"
-          echo "==> Extract"
           tar --zstd -xf "$SDK"
-          echo "==> Contents after extract:"
-          ls -1
-          echo "==> Rename extracted dir to sdk"
+          EXTRACTED=$(ls -d openwrt-sdk-*/ | head -1)
           rm -rf sdk
-          EXTRACTED=$(ls -d openwrt-sdk-*/ 2>/dev/null | head -1)
-          echo "extracted dir: $EXTRACTED"
-          if [ -z "$EXTRACTED" ]; then echo "extract failed"; exit 1; fi
           mv "$EXTRACTED" sdk
-          ls sdk | head
+          echo "SDK ready"
 
-      - name: Add patch
+      - name: Inject hostapd package from OpenWrt source
+        run: |
+          set -e
+          cd /tmp
+          rm -rf owrt
+          git clone --depth 1 --branch v25.12.6 --filter=blob:none --sparse \
+            https://github.com/openwrt/openwrt.git owrt
+          cd owrt
+          git sparse-checkout set package/network/services/hostapd
+          echo "=== hostapd package files ==="
+          ls -R package/network/services/hostapd | head -30
+          cp -r package/network/services/hostapd \
+            /home/runner/work/wpad-patch-build/wpad-patch-build/sdk/package/network/services/
+          echo "=== verify in sdk ==="
+          ls /home/runner/work/wpad-patch-build/wpad-patch-build/sdk/package/network/services/hostapd
+
+      - name: Apply FT PTK defer patch
         run: |
           cd sdk
-          mkdir -p package/network/services/hostapd/patches
-          cp ../patches/928-ft-defer-PTK.patch package/network/services/hostapd/patches/
-          echo "patches dir:"
-          ls package/network/services/hostapd/patches/ | tail -5
+          PKGDIR=package/network/services/hostapd
+          cp ../patches/928-ft-defer-PTK.patch "$PKGDIR/patches/"
+          echo "=== patches in hostapd ==="
+          ls "$PKGDIR/patches/" | tail -8
 
       - name: Configure
         run: |
@@ -58,19 +65,25 @@ jobs:
           echo "CONFIG_PACKAGE_wpad-mbedtls=m" >> .config
           echo "CONFIG_PACKAGE_wpad-basic-mbedtls=n" >> .config
           make defconfig
+          echo "=== wpad config ==="
+          grep -i wpad .config || true
 
       - name: Build wpad-mbedtls
         run: |
           cd sdk
-          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -100
+          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -120
 
       - name: Collect artifacts
         run: |
           cd sdk
           mkdir -p ../output
-          find bin/ -name "wpad-mbedtls*" -type f -exec cp -v {} ../output/ \; || true
-          echo "=== output ==="
-          ls -la ../output/ || true
+          echo "=== searching built packages ==="
+          find bin/ -type f \( -name "wpad*" \) -exec ls -lh {} \; 2>/dev/null || true
+          find bin/ -type f -name "wpad*" -exec cp -v {} ../output/ \; 2>/dev/null || true
+          echo "=== output dir ==="
+          ls -la ../output/ || echo "EMPTY"
+          echo "=== bin tree ==="
+          find bin/ -maxdepth 3 -type d 2>/dev/null | head -20
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
