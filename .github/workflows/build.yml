@@ -26,69 +26,80 @@ jobs:
           set -e
           SDK=openwrt-sdk-25.12.6-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst
           URL=https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/$SDK
-          curl -fL --retry 5 --retry-delay 5 --connect-timeout 60 --max-time 900 -o "$SDK" "$URL"
-          ls -lh "$SDK"
+          curl -fL --retry 5 --connect-timeout 60 --max-time 900 -o "$SDK" "$URL"
           zstd -t "$SDK"
           tar --zstd -xf "$SDK"
           EXTRACTED=$(ls -d openwrt-sdk-*/ | head -1)
           rm -rf sdk
           mv "$EXTRACTED" sdk
-          echo "SDK ready"
+          echo "SDK ready at $(pwd)/sdk"
 
-      - name: Inject hostapd package from OpenWrt source
+      - name: Fetch hostapd package source
         run: |
           set -e
-          cd /tmp
-          rm -rf owrt
-          git clone --depth 1 --branch v25.12.6 --filter=blob:none --sparse \
-            https://github.com/openwrt/openwrt.git owrt
-          cd owrt
-          git sparse-checkout set package/network/services/hostapd
-          echo "=== hostapd package files ==="
-          ls -R package/network/services/hostapd | head -30
-          cp -r package/network/services/hostapd \
-            /home/runner/work/wpad-patch-build/wpad-patch-build/sdk/package/network/services/
-          echo "=== verify in sdk ==="
-          ls /home/runner/work/wpad-patch-build/wpad-patch-build/sdk/package/network/services/hostapd
+          SDK_DIR="$GITHUB_WORKSPACE/sdk"
+          echo "SDK_DIR=$SDK_DIR"
+          mkdir -p /tmp/hp
+          cd /tmp/hp
+          echo "==> Downloading OpenWrt source tarball (tag v25.12.6)"
+          curl -fL --retry 3 --connect-timeout 60 --max-time 600 \
+            -o owrt.tar.gz \
+            https://github.com/openwrt/openwrt/archive/refs/tags/v25.12.6.tar.gz
+          ls -lh owrt.tar.gz
+          echo "==> Extract only hostapd path"
+          tar -xzf owrt.tar.gz --wildcards '*/package/network/services/hostapd/*' 2>/dev/null || \
+            tar -xzf owrt.tar.gz
+          SRC=$(find . -maxdepth 4 -type d -name hostapd | head -1)
+          echo "found hostapd at: $SRC"
+          if [ -z "$SRC" ]; then echo "hostapd dir not found"; ls; exit 1; fi
+          echo "==> copy to SDK"
+          mkdir -p "$SDK_DIR/package/network/services"
+          rm -rf "$SDK_DIR/package/network/services/hostapd"
+          cp -r "$SRC" "$SDK_DIR/package/network/services/hostapd"
+          echo "==> verify"
+          ls "$SDK_DIR/package/network/services/hostapd" | head -20
+          echo "==> patches dir"
+          ls "$SDK_DIR/package/network/services/hostapd/patches" | head -5
 
       - name: Apply FT PTK defer patch
         run: |
-          cd sdk
-          PKGDIR=package/network/services/hostapd
-          cp ../patches/928-ft-defer-PTK.patch "$PKGDIR/patches/"
-          echo "=== patches in hostapd ==="
-          ls "$PKGDIR/patches/" | tail -8
+          set -e
+          PKGDIR="$GITHUB_WORKSPACE/sdk/package/network/services/hostapd"
+          cp "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" "$PKGDIR/patches/"
+          echo "=== last patches ==="
+          ls "$PKGDIR/patches/" | tail -6
 
       - name: Configure
         run: |
-          cd sdk
+          set -e
+          cd "$GITHUB_WORKSPACE/sdk"
           echo "CONFIG_PACKAGE_wpad-mbedtls=m" >> .config
           echo "CONFIG_PACKAGE_wpad-basic-mbedtls=n" >> .config
           make defconfig
-          echo "=== wpad config ==="
-          grep -i wpad .config || true
+          echo "=== wpad lines in .config ==="
+          grep -i "wpad" .config || echo "none"
 
       - name: Build wpad-mbedtls
         run: |
-          cd sdk
-          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -120
+          cd "$GITHUB_WORKSPACE/sdk"
+          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tail -150
 
       - name: Collect artifacts
         run: |
-          cd sdk
-          mkdir -p ../output
-          echo "=== searching built packages ==="
-          find bin/ -type f \( -name "wpad*" \) -exec ls -lh {} \; 2>/dev/null || true
-          find bin/ -type f -name "wpad*" -exec cp -v {} ../output/ \; 2>/dev/null || true
-          echo "=== output dir ==="
-          ls -la ../output/ || echo "EMPTY"
+          cd "$GITHUB_WORKSPACE/sdk"
+          mkdir -p "$GITHUB_WORKSPACE/output"
           echo "=== bin tree ==="
-          find bin/ -maxdepth 3 -type d 2>/dev/null | head -20
+          find bin -maxdepth 4 -type d 2>/dev/null | head -30
+          echo "=== wpad files ==="
+          find bin -type f -name "wpad*" 2>/dev/null | head -20
+          find bin -type f -name "wpad*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          echo "=== output ==="
+          ls -la "$GITHUB_WORKSPACE/output/"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wpad-mbedtls-patched
           path: output/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
