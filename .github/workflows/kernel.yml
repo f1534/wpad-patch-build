@@ -1,4 +1,4 @@
-name: Build patched mt76 kernel modules (cached)
+name: Build mt76 with fixed signing key (cached)
 
 on:
   workflow_dispatch:
@@ -21,19 +21,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-mt76-6.12.112-${{ hashFiles('patches/*.patch') }}
+          key: ccache-mt76-signed-${{ hashFiles('patches/*.patch') }}
           restore-keys: |
+            ccache-mt76-signed-
             ccache-mt76-6.12.112-
-            ccache-mt76-
 
       - name: Cache downloads
         uses: actions/cache@v4
         with:
           path: owrt/dl
-          key: dl-mt76-6.12.112-${{ hashFiles('patches/*.patch') }}
+          key: dl-mt76-signed-${{ hashFiles('patches/*.patch') }}
           restore-keys: |
+            dl-mt76-signed-
             dl-mt76-6.12.112-
-            dl-mt76-
 
       - name: Configure ccache
         run: |
@@ -41,24 +41,33 @@ jobs:
           ccache --set-config=compression=true
           ccache -s
 
-      - name: Clone OpenWrt source (pinned commit)
+      - name: Clone OpenWrt source
         run: |
           git clone https://github.com/openwrt/openwrt.git owrt
           cd owrt
           git checkout 981c978eff636fc7d81f0ed17b00e2a6317c949a
-          echo "==================== VERSION CHECK ===================="
+          echo "======= VERSION CHECK ======="
           grep -E 'LINUX_VERSION-6.12 =' target/linux/generic/kernel-6.12
-          grep -E '^PKG_RELEASE|^PKG_SOURCE_DATE|^PKG_SOURCE_VERSION' package/kernel/mt76/Makefile
-          echo "======================================================="
+          grep -E '^PKG_RELEASE|^PKG_SOURCE_VERSION' package/kernel/mt76/Makefile
+          echo "============================="
 
       - name: Apply mt76 patch
         run: |
           cd owrt
-          PKGDIR=package/kernel/mt76/patches
-          mkdir -p "$PKGDIR"
-          cp "$GITHUB_WORKSPACE/patches/929-mt76-full-ap-client-state.patch" "$PKGDIR/"
-          echo "=== patch applied ==="
-          cat "$PKGDIR/929-mt76-full-ap-client-state.patch"
+          mkdir -p package/kernel/mt76/patches
+          cp "$GITHUB_WORKSPACE/patches/929-mt76-full-ap-client-state.patch" package/kernel/mt76/patches/
+          echo "=== patch ==="
+          cat package/kernel/mt76/patches/929-mt76-full-ap-client-state.patch
+
+      - name: Install fixed signing key
+        run: |
+          cd owrt
+          mkdir -p keys
+          cp "$GITHUB_WORKSPACE/keys/private-key.pem" keys/private-key.pem
+          cp "$GITHUB_WORKSPACE/keys/public-key.pem" keys/public-key.pem
+          ls -la keys/
+          echo "=== public key fingerprint ==="
+          openssl ec -in keys/public-key.pem -pubin -text -noout 2>/dev/null | head -3 || true
 
       - name: Update feeds
         run: |
@@ -71,44 +80,36 @@ jobs:
           cd owrt
           printf '%s\n' 'CONFIG_TARGET_ramips=y' 'CONFIG_TARGET_ramips_mt7621=y' 'CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-cr6606=y' 'CONFIG_CCACHE=y' > .config
           make defconfig
-          echo "=== kernel version ==="
-          grep -E 'CONFIG_LINUX_6_12|CONFIG_KERNEL' .config | head -5
-          echo "=== ccache ==="
-          grep -i "CCACHE" .config | head -3
-          echo "=== mt76 packages ==="
-          grep -iE 'kmod-mt76|kmod-mt7915' .config | head -5
+          grep -i "CCACHE" .config | head -2
+          grep -iE 'kmod-mt76-core|kmod-mt7915e' .config | head -3
 
       - name: Download sources
         run: |
           cd owrt
-          make download -j8 2>&1 | tail -5
+          make download -j8 2>&1 | tail -3
 
       - name: Build toolchain
         run: |
           cd owrt
-          echo "=== ccache BEFORE ==="
           ccache -s
-          make toolchain/install -j$(nproc) 2>&1 | tail -15
-          echo "=== ccache AFTER ==="
+          make toolchain/install -j$(nproc) 2>&1 | tail -12
           ccache -s
 
       - name: Build kernel
         run: |
           cd owrt
-          make target/linux/compile V=s -j$(nproc) 2>&1 | tee /tmp/kernel-build.log | tail -30
+          make target/linux/compile V=s -j$(nproc) 2>&1 | tail -20
 
       - name: Build mt76
         run: |
           cd owrt
-          make package/kernel/mt76/compile V=s -j$(nproc) 2>&1 | tee /tmp/mt76-build.log | tail -60
-          echo "=== final ccache ==="
+          make package/kernel/mt76/compile V=s -j$(nproc) 2>&1 | tee /tmp/mt76.log | tail -50
           ccache -s
 
       - name: Locate packages
         if: always()
         run: |
           cd owrt
-          echo "=== mt76 apks ==="
           find bin -type f \( -name '*mt76*' -o -name '*mt7915*' \) 2>/dev/null | head -20
 
       - name: Collect
@@ -123,16 +124,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mt76-kernel-output
+          name: mt76-signed-output
           path: output/
           if-no-files-found: warn
 
-      - name: Upload logs
+      - name: Upload log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-build-logs
-          path: |
-            /tmp/kernel-build.log
-            /tmp/mt76-build.log
+          name: mt76-log
+          path: /tmp/mt76.log
           if-no-files-found: warn
