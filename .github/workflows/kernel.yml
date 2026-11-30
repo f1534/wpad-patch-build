@@ -21,7 +21,12 @@ jobs:
 
       - name: Clone OpenWrt source
         run: |
-          git clone --depth 1 --branch openwrt-25.12 https://github.com/openwrt/openwrt.git owrt
+          git clone https://github.com/openwrt/openwrt.git owrt
+          cd owrt
+          git checkout 981c978eff636fc7d81f0ed17b00e2a6317c949a
+          echo "=== 内核版本校验 ==="
+          grep -E 'LINUX_VERSION-6.12 =' target/linux/generic/kernel-6.12
+          grep -E '^PKG_RELEASE|^PKG_SOURCE_DATE|^PKG_SOURCE_VERSION' package/kernel/mt76/Makefile
           cd owrt
           grep -E "^PKG_RELEASE|^PKG_SOURCE_VERSION" package/kernel/mt76/Makefile
 
