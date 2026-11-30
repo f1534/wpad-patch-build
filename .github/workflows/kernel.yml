@@ -1,0 +1,106 @@
+name: Build patched mt76 kernel modules
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ kernel ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 400
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake bash bc binutils bzip2 build-essential ccache cpio curl device-tree-compiler ecj fastjar file flex g++ gawk gcc-multilib g++-multilib gettext git java-propose-classpath libelf-dev libncurses5-dev libncursesw5-dev libssl-dev libtool pkg-config patch python3 python3-dev python3-distutils python3-setuptools rsync subversion swig time unzip wget xsltproc zlib1g-dev zstd
+
+      - name: Clone OpenWrt source
+        run: |
+          git clone --depth 1 --branch openwrt-25.12 https://github.com/openwrt/openwrt.git owrt
+          cd owrt
+          grep -E "^PKG_RELEASE|^PKG_SOURCE_VERSION" package/kernel/mt76/Makefile
+
+      - name: Apply mt76 patch
+        run: |
+          cd owrt
+          PKGDIR=package/kernel/mt76/patches
+          mkdir -p "$PKGDIR"
+          cp "$GITHUB_WORKSPACE/patches/929-mt76-full-ap-client-state.patch" "$PKGDIR/"
+          echo "=== patch content ==="
+          cat "$PKGDIR/929-mt76-full-ap-client-state.patch"
+
+      - name: Update feeds
+        run: |
+          cd owrt
+          ./scripts/feeds update -a 2>&1 | tail -3
+          ./scripts/feeds install -a 2>&1 | tail -3
+
+      - name: Configure target
+        run: |
+          cd owrt
+          printf '%s\n' 'CONFIG_TARGET_ramips=y' 'CONFIG_TARGET_ramips_mt7621=y' 'CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-cr6606=y' > .config
+          make defconfig
+          echo "=== mt76 packages ==="
+          grep -iE 'kmod-mt76|kmod-mt7915' .config | head -10
+
+      - name: Download sources
+        run: |
+          cd owrt
+          make download -j8 2>&1 | tail -5
+
+      - name: Build toolchain
+        run: |
+          cd owrt
+          make toolchain/install -j$(nproc) 2>&1 | tail -20
+
+      - name: Build kernel
+        run: |
+          cd owrt
+          make target/linux/compile V=s -j$(nproc) 2>&1 | tee /tmp/kernel-build.log | tail -40
+
+      - name: Build mt76
+        run: |
+          cd owrt
+          make package/kernel/mt76/compile V=s -j$(nproc) 2>&1 | tee /tmp/mt76-build.log | tail -80
+
+      - name: Locate packages
+        if: always()
+        run: |
+          cd owrt
+          echo "=== mt76 apk ==="
+          find bin -type f \( -name '*mt76*' -o -name '*mt7915*' \) 2>/dev/null | head -30
+          echo "=== all kmod ==="
+          find bin -type f -name 'kmod-*' 2>/dev/null | head -20
+
+      - name: Collect
+        if: always()
+        run: |
+          cd owrt
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          find bin -type f \( -name '*mt76*' -o -name '*mt7915*' \) -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          ls -lh "$GITHUB_WORKSPACE/output/" || true
+
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt76-kernel-output
+          path: output/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-logs
+          path: |
+            /tmp/kernel-build.log
+            /tmp/mt76-build.log
+          if-no-files-found: warn
+          retention-days: 30
