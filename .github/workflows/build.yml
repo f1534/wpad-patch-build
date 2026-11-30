@@ -1,4 +1,4 @@
-name: Build patched wpad-mbedtls for MT7621
+name: Build patched wpad-mesh-mbedtls r7 for MT7621
 
 on:
   workflow_dispatch:
@@ -25,15 +25,39 @@ jobs:
             python3 python3-dev python3-distutils python3-setuptools rsync \
             subversion swig time unzip wget xsltproc zlib1g-dev zstd
 
-      - name: Clone OpenWrt source
+      - name: Clone OpenWrt source (25.12 branch = r7)
         run: |
-          git clone --depth 1 --branch v25.12.6 https://github.com/openwrt/openwrt.git owrt
+          git clone --depth 1 --branch openwrt-25.12 https://github.com/openwrt/openwrt.git owrt
+          cd owrt
+          echo "=== hostapd version ==="
+          grep -E "^PKG_RELEASE|^PKG_SOURCE_VERSION" package/network/services/hostapd/Makefile
+          echo "=== target: r7 expected ==="
 
       - name: Apply simplified FT PTK patch
         run: |
           cd owrt
           cp "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" package/network/services/hostapd/patches/
-          echo "EPP refs: $(grep -c ap_sta_is_epp package/network/services/hostapd/patches/928-ft-defer-PTK.patch || echo 0)"
+          echo "=== patch validation ==="
+          python3 - "$GITHUB_WORKSPACE/patches/928-ft-defer-PTK.patch" <<'PY'
+import sys, re
+lines = open(sys.argv[1]).read().split('\n')
+cur=None; old=0; new=0
+for l in lines:
+    if l.startswith('@@'):
+        if cur:
+            m=re.match(r'@@ -(\d+),(\d+) \+(\d+),(\d+)', cur)
+            ok = "OK" if m and int(m.group(2))==old and int(m.group(4))==new else "MISMATCH"
+            print("  %s -> old=%d new=%d %s" % (cur[:40], old, new, ok))
+        cur=l; old=0; new=0; continue
+    if cur is None or l.startswith('---') or l.startswith('+++'): continue
+    if l.startswith(' '): old+=1; new+=1
+    elif l.startswith('+'): new+=1
+    elif l.startswith('-'): old+=1
+if cur:
+    m=re.match(r'@@ -(\d+),(\d+) \+(\d+),(\d+)', cur)
+    ok = "OK" if m and int(m.group(2))==old and int(m.group(4))==new else "MISMATCH"
+    print("  %s -> old=%d new=%d %s" % (cur[:40], old, new, ok))
+PY
 
       - name: Update feeds
         run: |
@@ -41,7 +65,7 @@ jobs:
           ./scripts/feeds update -a 2>&1 | tail -3
           ./scripts/feeds install -a 2>&1 | tail -3
 
-      - name: Configure
+      - name: Configure (wpad-mesh-mbedtls)
         run: |
           cd owrt
           printf '%s\n' \
@@ -49,81 +73,58 @@ jobs:
             'CONFIG_TARGET_ramips_mt7621=y' \
             'CONFIG_TARGET_ramips_mt7621_DEVICE_xiaomi_mi-router-cr6606=y' > .config
           make defconfig
-          echo "=== AFTER DEFAULT ==="
-          grep -iE "PACKAGE_wpad" .config || echo "no wpad lines"
-          
-          # Buildroot 的 wpad 变体由 DEFAULT 包控制
-          # 先看 hostapd 包有哪些变体
-          echo "=== hostapd variants in Makefile ==="
-          grep -oE "wpad[a-z-]*" package/network/services/hostapd/Makefile | sort -u | head -20
-          
-          # 直接设置
-          (echo 'CONFIG_PACKAGE_wpad-mbedtls=m'
-           echo 'CONFIG_PACKAGE_wpad-basic-mbedtls=n'
-           echo '# CONFIG_PACKAGE_wpad is not set'
-           echo '# CONFIG_PACKAGE_wpad-basic is not set') >> .config
-          
-          # 关键: 用 yes "" 自动接受默认值，不让 defconfig 覆盖
-          yes "" | make oldconfig 2>&1 | tail -5
-          
-          echo "=== FINAL ==="
-          grep -iE "PACKAGE_wpad" .config || echo "STILL NO WPAD"
-
-      - name: Verify wpad will be built
-        run: |
-          cd owrt
-          echo "=== check diffconfig ==="
-          grep -c "wpad" .config
-          echo "=== 强制验证: make 会构建哪些包 ==="
-          make -n package/network/services/hostapd/compile 2>&1 | grep -c "wpad" || echo "0 wpad refs in make -n"
+          echo "=== default wpad ==="
+          grep -iE "PACKAGE_wpad" .config || echo none
+          # 目标: wpad-mesh-mbedtls (含 802.11s)
+          sed -i 's/^CONFIG_PACKAGE_wpad-basic-mbedtls=y$/CONFIG_PACKAGE_wpad-basic-mbedtls=n/' .config
+          sed -i 's/^CONFIG_PACKAGE_wpad-mbedtls=y$/CONFIG_PACKAGE_wpad-mbedtls=n/' .config
+          sed -i 's/^# CONFIG_PACKAGE_wpad-mesh-mbedtls is not set$/CONFIG_PACKAGE_wpad-mesh-mbedtls=m/' .config
+          grep -q '^CONFIG_PACKAGE_wpad-mesh-mbedtls=' .config || echo 'CONFIG_PACKAGE_wpad-mesh-mbedtls=m' >> .config
+          yes "" | make oldconfig 2>&1 | tail -3
+          echo "=== FINAL wpad ==="
+          grep -iE "PACKAGE_wpad" .config || echo none
 
       - name: Download sources
         run: |
           cd owrt
-          make download -j8 2>&1 | tail -8
+          make download -j8 2>&1 | tail -6
 
       - name: Build toolchain
         run: |
           cd owrt
           make toolchain/install -j$(nproc) 2>&1 | tail -20
 
-      - name: Build hostapd package
+      - name: Build wpad-mesh-mbedtls
         run: |
           cd owrt
-          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tee /tmp/build.log | tail -100
-          echo "=== EXIT CODE: $? ==="
-          echo "=== 产物搜索 ==="
-          find bin -name "wpad*" -o -name "hostapd*" 2>/dev/null | head -20
+          make package/network/services/hostapd/compile V=s -j$(nproc) 2>&1 | tee /tmp/build.log | tail -120
 
-      - name: Full image build fallback
+      - name: Locate and verify packages
         if: always()
         run: |
           cd owrt
-          echo "=== 如果包编译没产物，尝试完整镜像构建 ==="
-          ls bin/targets/ramips/mt7621/packages/*.apk 2>/dev/null | head -5 || echo "no target packages yet"
-
-      - name: Locate packages
-        if: always()
-        run: |
-          cd owrt
-          echo "=== ALL APK FILES ==="
-          find bin -type f -name "*.apk" 2>/dev/null | sort | head -50
-          echo "=== WPAD SPECIFIC ==="
-          find bin -type f -name "wpad*" 2>/dev/null | head -20
+          echo "=== ALL wpad apks ==="
+          find bin -type f -name "wpad*" -exec ls -lh {} \; 2>/dev/null
+          echo "=== hostapd-common apks ==="
+          find bin -type f -name "hostapd-common*" -exec ls -lh {} \; 2>/dev/null
+          echo "=== all apk count ==="
+          find bin -type f -name "*.apk" 2>/dev/null | wc -l
 
       - name: Collect
         if: always()
         run: |
           cd owrt
           mkdir -p "$GITHUB_WORKSPACE/output"
-          find bin -type f -name "wpad*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
-          ls -la "$GITHUB_WORKSPACE/output/" || true
+          find bin -type f -name "wpad-mesh-mbedtls*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          find bin -type f -name "hostapd-common*" -exec cp -v {} "$GITHUB_WORKSPACE/output/" \; 2>/dev/null || true
+          echo "=== output ==="
+          ls -lh "$GITHUB_WORKSPACE/output/" || true
 
       - name: Upload output
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wpad-output
+          name: wpad-mesh-output
           path: output/
           if-no-files-found: warn
           retention-days: 30
